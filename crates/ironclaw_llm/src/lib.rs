@@ -791,6 +791,100 @@ fn create_cheap_provider_for_backend(
     Ok(Some(provider))
 }
 
+/// Build a standalone `LlmProvider` for the permission classifier.
+///
+/// The classifier may run on a different (and typically cheaper / faster)
+/// backend and model than the primary chain — Granite Guardian 4.1 via
+/// Ollama is the reference model. Backend dispatch mirrors
+/// [`create_cheap_provider_for_backend`]: when `classifier_backend` is `None`
+/// the primary `config.backend` is used; otherwise the named backend is built
+/// from the matching registry/NearAI config with its model swapped to
+/// `classifier_model`.
+///
+/// The raw provider is wrapped in [`CachedProvider`] so repeated
+/// `(goal, action, parameters)` classifications reuse a cached verdict instead
+/// of paying for a fresh LLM round-trip, and in [`RetryProvider`] when
+/// `config.max_retries > 0`.
+///
+/// Returns `Ok(None)` only when `classifier_model` is blank — callers gate on
+/// `ClassifierConfig::is_active()` before constructing one, so a present model
+/// always yields a provider.
+pub fn create_classifier_provider(
+    config: &LlmConfig,
+    classifier_backend: Option<&str>,
+    classifier_model: &str,
+    session: Arc<SessionManager>,
+) -> Result<Option<Arc<dyn LlmProvider>>, LlmError> {
+    let classifier_model = classifier_model.trim();
+    if classifier_model.is_empty() {
+        return Ok(None);
+    }
+
+    let backend = classifier_backend
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(config.backend.as_str());
+
+    // Raw provider for the chosen backend, model swapped to the classifier model.
+    let raw: Arc<dyn LlmProvider> = if backend == "nearai" {
+        let mut cfg = config.nearai.clone();
+        cfg.model = classifier_model.to_string();
+        create_llm_provider_with_config(&cfg, session, config.request_timeout_secs)?
+    } else if backend == "bedrock" {
+        return Err(LlmError::RequestFailed {
+            provider: "bedrock".to_string(),
+            reason: "Permission classifier is not supported on the Bedrock backend".to_string(),
+        });
+    } else if backend == "gemini_oauth" {
+        let gemini_config = config
+            .gemini_oauth
+            .as_ref()
+            .ok_or_else(|| LlmError::RequestFailed {
+                provider: "gemini_oauth".to_string(),
+                reason: "Gemini OAuth config not available for the permission classifier"
+                    .to_string(),
+            })?;
+        let mut cfg = gemini_config.clone();
+        cfg.model = classifier_model.to_string();
+        Arc::new(GeminiOauthProvider::new(cfg)?)
+    } else {
+        let reg_config = config.provider.as_ref().ok_or_else(|| LlmError::RequestFailed {
+            provider: backend.to_string(),
+            reason: format!(
+                "Cannot create permission classifier for backend '{backend}': no registry provider config available"
+            ),
+        })?;
+        let mut cfg = reg_config.clone();
+        cfg.model = classifier_model.to_string();
+        create_registry_provider(&cfg, config.request_timeout_secs)?
+    };
+
+    // Retry first (closest to the raw provider), then cache the verdict.
+    let provider: Arc<dyn LlmProvider> = if config.max_retries > 0 {
+        Arc::new(RetryProvider::new(
+            raw,
+            RetryConfig {
+                max_retries: config.max_retries,
+            },
+        ))
+    } else {
+        raw
+    };
+
+    let provider: Arc<dyn LlmProvider> = Arc::new(CachedProvider::new(
+        provider,
+        ResponseCacheConfig::default(),
+    ));
+
+    tracing::debug!(
+        backend,
+        model = classifier_model,
+        "Permission classifier provider initialized"
+    );
+
+    Ok(Some(provider))
+}
+
 /// Build the full LLM provider chain with all configured wrappers.
 ///
 /// Applies decorators in this order:

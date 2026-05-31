@@ -2070,6 +2070,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(StaticLlmProvider),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: true,
@@ -2379,6 +2381,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(AuthThenApprovalProvider),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: false,
@@ -3388,6 +3392,8 @@ mod tests {
             settings_store: None,
             llm,
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: false,
@@ -3537,6 +3543,8 @@ mod tests {
             settings_store: None,
             llm: llm as Arc<dyn LlmProvider>,
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: false,
@@ -3668,6 +3676,8 @@ mod tests {
                 settings_store: None,
                 llm,
                 cheap_llm: None,
+                classifier_llm: None,
+                classifier_fail_open: true,
                 safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                     max_output_length: 100_000,
                     injection_check_enabled: false,

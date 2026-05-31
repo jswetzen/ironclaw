@@ -2905,6 +2905,8 @@ mod tests {
             settings_store: None,
             llm,
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(ironclaw_safety::SafetyLayer::new(
                 &ironclaw_safety::SafetyConfig {
                     max_output_length: 100_000,
@@ -3706,6 +3708,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(StubLlm::default()),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: false,

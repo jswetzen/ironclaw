@@ -1299,6 +1299,8 @@ async fn async_main() -> anyhow::Result<()> {
         store: components.db,
         llm: components.llm,
         cheap_llm: components.cheap_llm,
+        classifier_llm: components.classifier_llm,
+        classifier_fail_open: config.classifier.fail_open,
         safety: components.safety,
         tools: components.tools,
         workspace: components.workspace,

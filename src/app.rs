@@ -38,6 +38,10 @@ pub struct AppComponents {
     pub secrets_store: Option<Arc<dyn SecretsStore + Send + Sync>>,
     pub llm: Arc<dyn LlmProvider>,
     pub cheap_llm: Option<Arc<dyn LlmProvider>>,
+    /// Standalone LLM provider for the permission classifier gate. `Some`
+    /// only when `config.classifier.is_active()`. May run on a different
+    /// backend/model than the primary chain. Not part of the decorator chain.
+    pub classifier_llm: Option<Arc<dyn LlmProvider>>,
     /// Hot-reload controller for the LLM provider chain. `None` when the
     /// LLM was injected via `AppBuilder::with_llm` (test harnesses) so the
     /// chain was not built from config in the first place.
@@ -1145,6 +1149,7 @@ impl AppBuilder {
             );
         }
 
+        let llm_was_injected = self.llm_override.is_some();
         let (llm, cheap_llm, recording_handle, llm_reload) =
             if let Some(llm) = self.llm_override.take() {
                 (llm, None, None, None)
@@ -1152,6 +1157,20 @@ impl AppBuilder {
                 let (llm, cheap, recording, reload) = self.init_llm().await?;
                 (llm, cheap, recording, Some(reload))
             };
+
+        // Optional permission-classifier provider. Off by default; built on
+        // its own (possibly cheaper/faster) backend+model. Skipped when an LLM
+        // was injected (test harnesses) since there is no config-built chain.
+        let classifier_llm = if llm_was_injected || !self.config.classifier.is_active() {
+            None
+        } else {
+            ironclaw_llm::create_classifier_provider(
+                &self.config.llm,
+                self.config.classifier.backend.as_deref(),
+                self.config.classifier.model.as_deref().unwrap_or(""),
+                self.session.clone(),
+            )?
+        };
         let (
             safety,
             tools,
@@ -1356,6 +1375,7 @@ impl AppBuilder {
             secrets_store: self.secrets_store,
             llm,
             cheap_llm,
+            classifier_llm,
             llm_reload,
             safety,
             tools,

@@ -13,6 +13,7 @@ mod engine_actions;
 mod external_tools;
 mod gate_controller;
 mod llm_adapter;
+mod permission_classifier;
 mod router;
 pub mod sandbox;
 pub mod skill_migration;
@@ -31,6 +32,7 @@ pub use workspace_reader::WorkspaceReaderAdapter;
 
 pub use effect_adapter::EffectBridgeAdapter;
 pub use gate_controller::{BridgeGateController, GateResolutions, PerExecutionContext};
+pub use permission_classifier::LlmProviderClassifier;
 pub use router::{
     // DTO types
     AttentionItem,

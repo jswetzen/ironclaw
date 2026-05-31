@@ -360,6 +360,14 @@ pub struct AgentDeps {
     /// Cheap/fast LLM for lightweight tasks (heartbeat, routing, evaluation).
     /// Falls back to the main `llm` if None.
     pub cheap_llm: Option<Arc<dyn LlmProvider>>,
+    /// Standalone LLM for the permission classifier gate. `Some` only when
+    /// `config.classifier.is_active()`. Consumed by `bridge::init_engine` to
+    /// build the `LlmPermissionGate`. `None` disables the gate.
+    pub classifier_llm: Option<Arc<dyn LlmProvider>>,
+    /// Fail policy for the classifier gate: `true` = allow on classifier error
+    /// (fail open), `false` = deny. Mirrors `config.classifier.fail_open`.
+    /// Only meaningful when `classifier_llm` is `Some`.
+    pub classifier_fail_open: bool,
     pub safety: Arc<SafetyLayer>,
     pub tools: Arc<ToolRegistry>,
     pub workspace: Option<Arc<Workspace>>,
@@ -2452,6 +2460,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(StaticLlmProvider),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: true,

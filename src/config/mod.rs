@@ -22,6 +22,7 @@ pub mod acp;
 mod agent;
 mod builder;
 mod channels;
+mod classifier;
 mod database;
 pub(crate) mod embeddings;
 mod heartbeat;
@@ -56,6 +57,7 @@ pub use self::channels::{
     ChannelsConfig, CliConfig, DEFAULT_GATEWAY_PORT, GatewayConfig, GatewayOidcConfig, HttpConfig,
     SignalConfig, TuiChannelConfig,
 };
+pub use self::classifier::ClassifierConfig;
 pub use self::database::{DatabaseBackend, DatabaseConfig, SslMode, default_libsql_path};
 pub use self::heartbeat::HeartbeatConfig;
 pub use self::hygiene::HygieneConfig;
@@ -132,6 +134,9 @@ pub struct Config {
     /// Channel-relay integration (Slack via external relay service).
     /// Present only when both `CHANNEL_RELAY_URL` and `CHANNEL_RELAY_API_KEY` are set.
     pub relay: Option<RelayConfig>,
+    /// Optional LLM permission classifier (semantic tool-call gate).
+    /// Off by default; env-only resolution.
+    pub classifier: ClassifierConfig,
 }
 
 /// Generate a fresh random AES-256-GCM master key for `Config::for_testing`.
@@ -262,6 +267,7 @@ impl Config {
             observability: crate::observability::ObservabilityConfig::default(),
             oauth: OAuthConfig::default(),
             relay: None,
+            classifier: ClassifierConfig::default(),
         }
     }
 
@@ -583,6 +589,7 @@ impl Config {
             },
             oauth: OAuthConfig::resolve()?,
             relay: RelayConfig::from_env(),
+            classifier: ClassifierConfig::from_env(),
         })
     }
 }

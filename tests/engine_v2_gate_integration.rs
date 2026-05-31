@@ -2193,6 +2193,7 @@ async fn lease_gate_denies_without_lease() {
         action_def: &ad,
         execution_mode: ExecutionMode::Autonomous,
         auto_approved: &auto,
+        thread_goal: None,
     };
 
     assert!(
@@ -2241,6 +2242,7 @@ async fn lease_gate_allows_with_valid_lease() {
         action_def: &ad,
         execution_mode: ExecutionMode::Autonomous,
         auto_approved: &auto,
+        thread_goal: None,
     };
 
     assert!(
@@ -2313,6 +2315,7 @@ async fn pipeline_first_deny_wins() {
         action_def: &ad,
         execution_mode: ExecutionMode::Interactive,
         auto_approved: &auto,
+        thread_goal: None,
     };
 
     assert!(matches!(
@@ -2406,6 +2409,7 @@ async fn auto_approve_mode_still_pauses_always_tools() {
         action_def: &ad,
         execution_mode: ExecutionMode::InteractiveAutoApprove,
         auto_approved: &auto,
+        thread_goal: None,
     };
 
     // In auto-approve mode, the RelayChannelGate still allows

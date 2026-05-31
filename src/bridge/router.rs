@@ -1734,14 +1734,29 @@ pub async fn init_engine(agent: &Agent) -> Result<(), Error> {
         Some(agent.cheap_llm().clone()),
     ));
 
-    let effect_adapter = Arc::new(
-        EffectBridgeAdapter::new(
-            agent.tools().clone(),
-            agent.safety().clone(),
-            agent.hooks().clone(),
-        )
-        .with_global_auto_approve(agent.config().auto_approve_tools),
-    );
+    let mut effect_adapter_builder = EffectBridgeAdapter::new(
+        agent.tools().clone(),
+        agent.safety().clone(),
+        agent.hooks().clone(),
+    )
+    .with_global_auto_approve(agent.config().auto_approve_tools);
+
+    // Attach the optional LLM permission classifier gate. Built only when a
+    // classifier provider was constructed at startup (i.e.
+    // `config.classifier.is_active()`). Off by default — without a provider
+    // the execution path is unchanged.
+    if let Some(classifier_provider) = agent.deps.classifier_llm.clone() {
+        let classifier = Arc::new(crate::bridge::LlmProviderClassifier::new(classifier_provider));
+        let gate =
+            ironclaw_engine::LlmPermissionGate::new(classifier, agent.deps.classifier_fail_open);
+        let pipeline = ironclaw_engine::GatePipeline::new(vec![
+            Arc::new(gate) as Arc<dyn ironclaw_engine::ExecutionGate>,
+        ]);
+        effect_adapter_builder = effect_adapter_builder.with_gate_pipeline(pipeline);
+        debug!("engine v2: LLM permission classifier gate enabled");
+    }
+
+    let effect_adapter = Arc::new(effect_adapter_builder);
     // Propagate the trace HTTP interceptor (live recording or replay) so
     // engine v2 tool dispatch records/replays HTTP exchanges. Without this,
     // recorded traces miss every outbound call made from the engine v2 path
@@ -8549,6 +8564,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(StaticLlmProvider),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(ironclaw_safety::SafetyLayer::new(
                 &ironclaw_safety::SafetyConfig {
                     max_output_length: 100_000,
@@ -10333,6 +10350,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(StubLlm::default()),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: false,

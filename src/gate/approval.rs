@@ -381,6 +381,7 @@ mod tests {
             action_def,
             execution_mode: mode,
             auto_approved,
+            thread_goal: None,
         }
     }
 

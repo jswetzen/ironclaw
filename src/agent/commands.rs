@@ -1228,6 +1228,8 @@ mod tests {
             settings_store: None,
             llm: Arc::new(StaticLlmProvider),
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety: Arc::new(SafetyLayer::new(&SafetyConfig {
                 max_output_length: 100_000,
                 injection_check_enabled: true,

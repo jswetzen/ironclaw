@@ -376,6 +376,8 @@ impl TestHarnessBuilder {
             settings_store: None,
             llm,
             cheap_llm: None,
+            classifier_llm: None,
+            classifier_fail_open: true,
             safety,
             tools,
             workspace: None,

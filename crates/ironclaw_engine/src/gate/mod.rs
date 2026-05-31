@@ -11,6 +11,7 @@
 //! - [`GateContext`] borrows everything — zero cloning in the hot path.
 
 pub mod lease;
+pub mod llm_classifier;
 pub mod pipeline;
 pub mod tool_tier;
 
@@ -129,6 +130,11 @@ pub struct GateContext<'a> {
     pub execution_mode: ExecutionMode,
     /// Tools the session has auto-approved ("always" button).
     pub auto_approved: &'a HashSet<String>,
+    /// The stated goal of the executing thread, if any. Used by semantic
+    /// gates (e.g. the LLM permission classifier) to judge whether a tool
+    /// call aligns with what the user asked for. `None` for background
+    /// threads with no user-facing goal.
+    pub thread_goal: Option<&'a str>,
 }
 
 // ── Gate trait ───────────────────────────────────────────────

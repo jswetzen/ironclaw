@@ -72,6 +72,7 @@ pub use capability::registry::CapabilityRegistry;
 // ── Re-exports: gate ─────────────────────────────────────────
 
 pub use gate::lease::LeaseGate;
+pub use gate::llm_classifier::{LlmPermissionGate, PermissionClassifier};
 pub use gate::pipeline::GatePipeline;
 pub use gate::tool_tier::{ToolTier, classify_tool_tier};
 pub use gate::{

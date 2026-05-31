@@ -89,6 +89,12 @@ pub struct EffectBridgeAdapter {
     /// for any action name in the catalog, and `available_actions`
     /// merges the catalog into the LLM-visible action surface.
     external_tool_catalog: RwLock<Option<Arc<crate::bridge::ExternalToolCatalog>>>,
+    /// Optional execution-gate pipeline (e.g. the LLM permission classifier).
+    /// When set, every non-auto-approved tool call is evaluated through it
+    /// before the auth pre-flight and approval checks. `None` (the default)
+    /// leaves the execution path unchanged. Off unless explicitly wired via
+    /// [`Self::with_gate_pipeline`].
+    gate_pipeline: Option<Arc<ironclaw_engine::GatePipeline>>,
 }
 
 struct ToolApprovalContext<'a> {
@@ -133,7 +139,20 @@ impl EffectBridgeAdapter {
             workspace_mounts: RwLock::new(None),
             capability_registry: RwLock::new(None),
             external_tool_catalog: RwLock::new(None),
+            gate_pipeline: None,
         }
+    }
+
+    /// Attach an execution-gate pipeline (e.g. the LLM permission classifier).
+    ///
+    /// Builder-style; consumes and returns `self`. When set, the pipeline is
+    /// evaluated for every non-auto-approved tool call inside
+    /// `execute_action_internal`, before the auth pre-flight and approval
+    /// checks. Auto-approved tools bypass it (the gates themselves also short-
+    /// circuit on `auto_approved`, but skipping the pipeline avoids the lock).
+    pub fn with_gate_pipeline(mut self, pipeline: ironclaw_engine::GatePipeline) -> Self {
+        self.gate_pipeline = Some(Arc::new(pipeline));
+        self
     }
 
     /// Install the per-thread external-tool catalog. Set once at bridge
@@ -588,6 +607,110 @@ impl EffectBridgeAdapter {
                 reason: format!("Failed to register project '{slug}': {e}"),
             })?;
         Ok(Some(pid))
+    }
+
+    /// Run the optional execution-gate pipeline (LLM permission classifier)
+    /// for a tool call.
+    ///
+    /// Returns `Ok(())` to proceed. A `Deny` verdict surfaces as
+    /// `EngineError::Effect`; a `Pause` verdict surfaces as a standard
+    /// approval gate (`EngineError::GatePaused` with `ResumeKind::Approval`),
+    /// the same mechanism `enforce_tool_permission` uses — so the orchestrator's
+    /// inline-await machinery prompts the user and retries on approval.
+    ///
+    /// No-op when no pipeline is attached. The classifier model never sees the
+    /// raw parameters of an auto-approved tool: those are skipped before the
+    /// pipeline runs.
+    async fn run_gate_pipeline(
+        &self,
+        canonical_action_name: &str,
+        action_name: &str,
+        parameters: &serde_json::Value,
+        lease: &CapabilityLease,
+        context: &ThreadExecutionContext,
+    ) -> Result<(), EngineError> {
+        let Some(pipeline) = self.gate_pipeline.as_ref() else {
+            return Ok(());
+        };
+
+        // Snapshot the auto-approved set and release the lock before the (potentially
+        // slow) classifier round-trip — don't block "always approve" writers on a
+        // network call.
+        let auto_approved: HashSet<String> = self.auto_approved.read().await.clone();
+        // Skip the pipeline (and its model call) for tools the user has already
+        // auto-approved — explicit consent moots the semantic check.
+        if self.auto_approve_tools || auto_approved.contains(canonical_action_name) {
+            return Ok(());
+        }
+
+        // Resolve the action's declared effects from the step's action
+        // snapshot; fall back to a minimal def when no snapshot is present
+        // (e.g. background/test paths). The classifier only reads `name` and
+        // `effects` off this def.
+        let action_def = context
+            .available_actions_snapshot
+            .as_ref()
+            .and_then(|snapshot| {
+                ActionDiscovery::resolve(snapshot.as_ref(), canonical_action_name).cloned()
+            })
+            .unwrap_or_else(|| fallback_action_def(canonical_action_name));
+
+        let execution_mode = if self.auto_approve_tools {
+            ironclaw_engine::ExecutionMode::InteractiveAutoApprove
+        } else {
+            match context.thread_type {
+                ironclaw_engine::types::thread::ThreadType::Foreground => {
+                    ironclaw_engine::ExecutionMode::Interactive
+                }
+                _ => ironclaw_engine::ExecutionMode::Autonomous,
+            }
+        };
+
+        let gate_ctx = ironclaw_engine::GateContext {
+            user_id: context.user_id.as_str(),
+            thread_id: context.thread_id,
+            source_channel: context.source_channel.as_deref().unwrap_or(""),
+            action_name: canonical_action_name,
+            call_id: context.current_call_id.as_deref().unwrap_or(""),
+            parameters,
+            action_def: &action_def,
+            execution_mode,
+            auto_approved: &auto_approved,
+            thread_goal: context.thread_goal.as_deref(),
+        };
+
+        match pipeline.evaluate(&gate_ctx).await {
+            ironclaw_engine::GateDecision::Allow => Ok(()),
+            ironclaw_engine::GateDecision::Deny { reason } => {
+                debug!(
+                    tool = %canonical_action_name,
+                    %reason,
+                    "permission classifier denied tool call"
+                );
+                Err(EngineError::Effect {
+                    reason: format!("Tool call blocked by permission policy: {reason}"),
+                })
+            }
+            ironclaw_engine::GateDecision::Pause {
+                reason,
+                resume_kind,
+            } => {
+                debug!(
+                    tool = %canonical_action_name,
+                    %reason,
+                    "permission classifier requires user approval"
+                );
+                Err(Self::gate_paused(
+                    "approval",
+                    action_name,
+                    context.current_call_id.as_deref(),
+                    parameters.clone(),
+                    resume_kind,
+                    None,
+                    Some(lease.clone()),
+                ))
+            }
+        }
     }
 
     fn gate_paused(
@@ -1300,6 +1423,19 @@ impl EffectBridgeAdapter {
                 ),
             });
         }
+
+        // ── LLM permission gate (optional, off by default) ──
+        // Runs before the auth pre-flight and approval checks. A Deny/Pause
+        // verdict short-circuits here so no auth, hook, or execution work runs
+        // for a tool call that doesn't match the user's goal.
+        self.run_gate_pipeline(
+            canonical_action_name,
+            action_name,
+            &parameters,
+            lease,
+            context,
+        )
+        .await?;
 
         if resolved_name.is_none()
             && let Some(auth_mgr) = self.auth_manager.read().await.as_ref()
@@ -2822,6 +2958,23 @@ fn engine_action_schema(action_name: &str) -> Option<serde_json::Value> {
         .into_iter()
         .find(|action| action.matches_name(action_name))
         .map(|action| action.parameters_schema)
+}
+
+/// Minimal `ActionDef` for the permission-gate pipeline when the step's
+/// `available_actions_snapshot` doesn't carry the action (background or test
+/// paths). The classifier only reads `name` and `effects`; effects are left
+/// empty rather than guessed so the prompt never asserts a side effect the
+/// tool may not have.
+fn fallback_action_def(action_name: &str) -> ActionDef {
+    ActionDef {
+        name: action_name.to_string(),
+        description: String::new(),
+        parameters_schema: serde_json::json!({}),
+        effects: Vec::new(),
+        requires_approval: false,
+        model_tool_surface: ironclaw_engine::ModelToolSurface::default(),
+        discovery: None,
+    }
 }
 
 pub(crate) fn is_v1_only_tool(name: &str) -> bool {
@@ -8625,5 +8778,235 @@ Use this skill to set up a Pika meeting.
         ctx_diff.conversation_scope = Some(scope);
         let keys: Vec<_> = EffectBridgeAdapter::external_tool_catalog_keys(&ctx_diff).collect();
         assert_eq!(keys, vec![thread_id, ironclaw_engine::ThreadId(scope)]);
+    }
+
+    // ── LLM permission gate pipeline wiring ──────────────────
+    //
+    // Per `.claude/rules/testing.md` ("Test Through the Caller"): the
+    // engine-side `LlmPermissionGate` has its own unit tests with a mock
+    // classifier, but those don't prove the gate is actually consulted by
+    // `execute_action`. These tests drive the side-effecting call site with a
+    // gate pipeline attached, so a regression that bypassed the pipeline,
+    // dropped the deny, or executed an auto-approved tool through the
+    // classifier would surface here.
+    mod gate_pipeline {
+        use super::*;
+        use ironclaw_engine::{GatePipeline, LlmPermissionGate, PermissionClassifier};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        /// Records whether it was called and returns a fixed verdict.
+        struct StubClassifier {
+            verdict: Result<String, String>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait]
+        impl PermissionClassifier for StubClassifier {
+            async fn classify(&self, _prompt: &str) -> Result<String, String> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.verdict.clone()
+            }
+        }
+
+        /// A tool whose seeded permission default is `AlwaysAllow` ("echo"),
+        /// so the *only* gate in play on the allow path is the classifier —
+        /// `enforce_tool_permission` won't independently pause it.
+        struct AllowedTool;
+
+        #[async_trait]
+        impl Tool for AllowedTool {
+            fn name(&self) -> &str {
+                "echo"
+            }
+            fn description(&self) -> &str {
+                "test tool with no approval requirement"
+            }
+            fn parameters_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object"})
+            }
+            async fn execute(
+                &self,
+                params: serde_json::Value,
+                _ctx: &JobContext,
+            ) -> Result<ToolOutput, ToolError> {
+                Ok(ToolOutput::success(
+                    serde_json::json!({ "ran": params }),
+                    std::time::Duration::from_millis(1),
+                ))
+            }
+            fn requires_approval(&self, _params: &serde_json::Value) -> ApprovalRequirement {
+                ApprovalRequirement::Never
+            }
+        }
+
+        fn adapter_with_pipeline(verdict: Result<String, String>) -> (EffectBridgeAdapter, Arc<AtomicUsize>) {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let classifier = Arc::new(StubClassifier {
+                verdict,
+                calls: calls.clone(),
+            });
+            let gate = LlmPermissionGate::new(classifier, true);
+            let pipeline = GatePipeline::new(vec![
+                Arc::new(gate) as Arc<dyn ironclaw_engine::ExecutionGate>
+            ]);
+            let adapter = make_adapter().with_gate_pipeline(pipeline);
+            (adapter, calls)
+        }
+
+        #[tokio::test]
+        async fn deny_verdict_blocks_execution() {
+            let (adapter, calls) = adapter_with_pipeline(Ok("DENY: off goal".into()));
+            let err = adapter
+                .execute_action(
+                    "gate_pipeline_tool",
+                    serde_json::json!({}),
+                    &lease(),
+                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_gate_deny")),
+                )
+                .await
+                .expect_err("classifier deny must block the tool call");
+            match err {
+                EngineError::Effect { reason } => {
+                    assert!(
+                        reason.contains("permission policy"),
+                        "deny reason should mention the permission policy; got: {reason}"
+                    );
+                    assert!(reason.contains("off goal"), "should carry the classifier reason");
+                }
+                other => panic!("expected EngineError::Effect, got {other:?}"),
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 1, "classifier should run exactly once");
+        }
+
+        #[tokio::test]
+        async fn approve_verdict_pauses_for_approval() {
+            let (adapter, _calls) = adapter_with_pipeline(Ok("APPROVE: please confirm".into()));
+            let err = adapter
+                .execute_action(
+                    "gate_pipeline_tool",
+                    serde_json::json!({}),
+                    &lease(),
+                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_gate_pause")),
+                )
+                .await
+                .expect_err("classifier approve must pause for user approval");
+            match err {
+                EngineError::GatePaused {
+                    gate_name,
+                    action_name,
+                    resume_kind,
+                    ..
+                } => {
+                    assert_eq!(gate_name, "approval");
+                    assert_eq!(action_name, "gate_pipeline_tool");
+                    assert!(matches!(
+                        *resume_kind,
+                        ironclaw_engine::ResumeKind::Approval { .. }
+                    ));
+                }
+                other => panic!("expected GatePaused, got {other:?}"),
+            }
+        }
+
+        #[tokio::test]
+        async fn allow_verdict_lets_tool_run() {
+            let (mut adapter, calls) = adapter_with_pipeline(Ok("ALLOW".into()));
+            // Register the tool so execution can complete on the allow path.
+            let tools = Arc::new(ToolRegistry::new());
+            tools.register(Arc::new(AllowedTool)).await;
+            adapter.tools = tools;
+
+            let result = adapter
+                .execute_action(
+                    "echo",
+                    serde_json::json!({}),
+                    &lease(),
+                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_gate_allow")),
+                )
+                .await
+                .expect("classifier allow should let the tool run");
+            assert!(!result.is_error);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn classifier_error_fails_open_when_configured() {
+            // fail_open = true (the adapter_with_pipeline default): an erroring
+            // classifier must not block. Register the tool so the allowed call
+            // completes.
+            let (mut adapter, _calls) = adapter_with_pipeline(Err("connection refused".into()));
+            let tools = Arc::new(ToolRegistry::new());
+            tools.register(Arc::new(AllowedTool)).await;
+            adapter.tools = tools;
+
+            let result = adapter
+                .execute_action(
+                    "echo",
+                    serde_json::json!({}),
+                    &lease(),
+                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_gate_failopen")),
+                )
+                .await
+                .expect("fail-open classifier error must allow the tool to run");
+            assert!(!result.is_error);
+        }
+
+        #[tokio::test]
+        async fn no_pipeline_leaves_execution_unchanged() {
+            // Default adapter (no gate pipeline) must reach the tool with no
+            // classifier involvement — proves the feature is inert when off.
+            let mut adapter = make_adapter();
+            let tools = Arc::new(ToolRegistry::new());
+            tools.register(Arc::new(AllowedTool)).await;
+            adapter.tools = tools;
+
+            let result = adapter
+                .execute_action(
+                    "echo",
+                    serde_json::json!({}),
+                    &lease(),
+                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_no_gate")),
+                )
+                .await
+                .expect("no gate pipeline should leave execution unchanged");
+            assert!(!result.is_error);
+        }
+
+        #[tokio::test]
+        async fn auto_approved_tool_skips_classifier() {
+            // A classifier that would DENY must never be consulted for a tool
+            // the user has globally auto-approved.
+            let calls = Arc::new(AtomicUsize::new(0));
+            let classifier = Arc::new(StubClassifier {
+                verdict: Ok("DENY: should not be reached".into()),
+                calls: calls.clone(),
+            });
+            let gate = LlmPermissionGate::new(classifier, true);
+            let pipeline = GatePipeline::new(vec![
+                Arc::new(gate) as Arc<dyn ironclaw_engine::ExecutionGate>
+            ]);
+            let mut adapter = make_adapter()
+                .with_global_auto_approve(true)
+                .with_gate_pipeline(pipeline);
+            let tools = Arc::new(ToolRegistry::new());
+            tools.register(Arc::new(AllowedTool)).await;
+            adapter.tools = tools;
+
+            let result = adapter
+                .execute_action(
+                    "echo",
+                    serde_json::json!({}),
+                    &lease(),
+                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_gate_autoapprove")),
+                )
+                .await
+                .expect("auto-approved tool should bypass the classifier and run");
+            assert!(!result.is_error);
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                0,
+                "auto-approved tool must not invoke the classifier"
+            );
+        }
     }
 }
