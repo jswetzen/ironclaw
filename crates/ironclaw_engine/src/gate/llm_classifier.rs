@@ -300,7 +300,9 @@ mod tests {
         let ad = action_def("file_write");
         let auto = HashSet::new();
         let params = serde_json::json!({});
-        let decision = gate.evaluate(&ctx(&ad, &auto, &params, Some("edit my notes"))).await;
+        let decision = gate
+            .evaluate(&ctx(&ad, &auto, &params, Some("edit my notes")))
+            .await;
         assert!(matches!(decision, GateDecision::Pause { .. }));
     }
 
@@ -338,14 +340,17 @@ mod tests {
 
     #[tokio::test]
     async fn auto_approved_skips_classifier() {
-        let mock = Arc::new(MockClassifier::new(Ok("DENY: should not be reached".into())));
+        let mock = Arc::new(MockClassifier::new(
+            Ok("DENY: should not be reached".into()),
+        ));
         let gate = LlmPermissionGate::new(mock.clone(), true);
         let ad = action_def("shell");
         let mut auto = HashSet::new();
         auto.insert("shell".to_string());
         let params = serde_json::json!({});
         assert!(matches!(
-            gate.evaluate(&ctx(&ad, &auto, &params, Some("anything"))).await,
+            gate.evaluate(&ctx(&ad, &auto, &params, Some("anything")))
+                .await,
             GateDecision::Allow
         ));
         assert_eq!(
@@ -364,7 +369,8 @@ mod tests {
         let params = serde_json::json!({});
         // Would panic if the classifier were called.
         assert!(matches!(
-            gate.evaluate(&ctx(&ad, &auto, &params, Some("anything"))).await,
+            gate.evaluate(&ctx(&ad, &auto, &params, Some("anything")))
+                .await,
             GateDecision::Allow
         ));
     }

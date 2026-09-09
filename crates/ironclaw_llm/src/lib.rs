@@ -836,14 +836,15 @@ pub fn create_classifier_provider(
             reason: "Permission classifier is not supported on the Bedrock backend".to_string(),
         });
     } else if backend == "gemini_oauth" {
-        let gemini_config = config
-            .gemini_oauth
-            .as_ref()
-            .ok_or_else(|| LlmError::RequestFailed {
-                provider: "gemini_oauth".to_string(),
-                reason: "Gemini OAuth config not available for the permission classifier"
-                    .to_string(),
-            })?;
+        let gemini_config =
+            config
+                .gemini_oauth
+                .as_ref()
+                .ok_or_else(|| LlmError::RequestFailed {
+                    provider: "gemini_oauth".to_string(),
+                    reason: "Gemini OAuth config not available for the permission classifier"
+                        .to_string(),
+                })?;
         let mut cfg = gemini_config.clone();
         cfg.model = classifier_model.to_string();
         Arc::new(GeminiOauthProvider::new(cfg)?)

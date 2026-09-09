@@ -8839,7 +8839,9 @@ Use this skill to set up a Pika meeting.
             }
         }
 
-        fn adapter_with_pipeline(verdict: Result<String, String>) -> (EffectBridgeAdapter, Arc<AtomicUsize>) {
+        fn adapter_with_pipeline(
+            verdict: Result<String, String>,
+        ) -> (EffectBridgeAdapter, Arc<AtomicUsize>) {
             let calls = Arc::new(AtomicUsize::new(0));
             let classifier = Arc::new(StubClassifier {
                 verdict,
@@ -8871,11 +8873,18 @@ Use this skill to set up a Pika meeting.
                         reason.contains("permission policy"),
                         "deny reason should mention the permission policy; got: {reason}"
                     );
-                    assert!(reason.contains("off goal"), "should carry the classifier reason");
+                    assert!(
+                        reason.contains("off goal"),
+                        "should carry the classifier reason"
+                    );
                 }
                 other => panic!("expected EngineError::Effect, got {other:?}"),
             }
-            assert_eq!(calls.load(Ordering::SeqCst), 1, "classifier should run exactly once");
+            assert_eq!(
+                calls.load(Ordering::SeqCst),
+                1,
+                "classifier should run exactly once"
+            );
         }
 
         #[tokio::test]
@@ -8997,7 +9006,10 @@ Use this skill to set up a Pika meeting.
                     "echo",
                     serde_json::json!({}),
                     &lease(),
-                    &exec_ctx(ironclaw_engine::ThreadId::new(), Some("call_gate_autoapprove")),
+                    &exec_ctx(
+                        ironclaw_engine::ThreadId::new(),
+                        Some("call_gate_autoapprove"),
+                    ),
                 )
                 .await
                 .expect("auto-approved tool should bypass the classifier and run");
